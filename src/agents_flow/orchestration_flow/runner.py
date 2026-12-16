@@ -30,7 +30,9 @@ from src.agents_flow.login_flow.logging import RunLoggers, max_run_dirs, prune_o
 from src.agents_flow.mis_vigilantes_flow import navigate_to_mis_vigilantes, process_records_in_mis_vigilantes
 from src.agents_flow.notifications import send_run_summary_mail
 from src.agents_flow.persistence_flow import persist_run_results
+from src.agents_flow.checkpoint import Checkpoint, partir_en_sublotes
 from src.agents_flow.recovery import SessionRecovery
+from src.agents_flow.watchdog import Watchdog
 
 T = TypeVar("T")
 
@@ -187,8 +189,14 @@ def _run_single_browser_batch(
     consecutive_failed_sessions = 0
     backoff_pending = False
 
+    watchdog = Watchdog(
+        avance=lambda: len(collected),
+        limite_seg=effective_settings.watchdog_seg,
+        logger=orchestration_logger,
+    )
+
     try:
-        with sync_playwright() as playwright:
+        with watchdog, sync_playwright() as playwright:
             # Modelo "operador con su cola": se procesa hasta agotar `remaining`. Si la
             # sesion cae (incluida la muerte del navegador), se reabre todo y se reanuda
             # desde el registro pendiente, sin reprocesar lo ya hecho.
@@ -199,6 +207,7 @@ def _run_single_browser_batch(
                 if backoff_pending and wait_seconds:
                     time.sleep(wait_seconds)  # deja respirar a SUCAMEC antes de reabrir
                 backoff_pending = False
+                watchdog.latido()  # sesion nueva: el login cuenta como actividad
                 done_before = len(collected)
                 browser = None
                 context = None
@@ -568,6 +577,64 @@ def _run_multiworker(grupo: str, settings, run_name: str, records: list[InputRec
         run_loggers.close()
 
 
+def _procesar_registros(grupo: str, settings, run_name: str, records: list[InputRecord]) -> list[SearchResult]:
+    if settings.scheduled_multiworker and len(records) > 1:
+        return _run_multiworker(grupo, settings, run_name, records)
+    # keep_browser_open solo actua con SUCAMEC_HOLD_BROWSER_OPEN=1 (modo inspeccion).
+    return _run_single_browser_batch(grupo, settings, run_name, records, keep_browser_open=True)
+
+
+def _run_por_sublotes(
+    grupo: str,
+    settings,
+    run_name: str,
+    records: list[InputRecord],
+    checkpoint: Checkpoint,
+    logger,
+    procesar=_procesar_registros,
+) -> list[SearchResult]:
+    """Procesa la entrada en sub-lotes de ``settings.lote_tamano`` uno tras otro.
+
+    Cada sub-lote terminado se guarda en disco; si el proceso muere, al relanzar con el
+    mismo Excel se reanuda desde el primer sub-lote pendiente. Un sub-lote nuevo abre
+    sesiones frescas en SUCAMEC, lo que tambien evita sesiones de horas que se degradan.
+    """
+    sublotes = partir_en_sublotes(records, settings.lote_tamano)
+    total = len(sublotes)
+    logger.info(
+        "[%s] Procesamiento por sub-lotes | registros=%s | tamano=%s | sublotes=%s | avance en %s",
+        grupo, len(records), settings.lote_tamano or len(records), total, checkpoint.dir,
+    )
+    results: list[SearchResult] = []
+    for indice, sublote in enumerate(sublotes, start=1):
+        guardado = checkpoint.cargar(indice, len(sublote))
+        if guardado is not None:
+            logger.info("[%s] Sub-lote %s/%s ya procesado (reanudado desde disco) | registros=%s", grupo, indice, total, len(guardado))
+            results.extend(guardado)
+            continue
+        inicio = time.monotonic()
+        logger.info(
+            "[%s] Sub-lote %s/%s iniciado | filas %s-%s | registros=%s",
+            grupo, indice, total, sublote[0].row_number, sublote[-1].row_number, len(sublote),
+        )
+        parcial = procesar(grupo, settings, run_name, sublote)
+        fallidos = sum(1 for r in parcial if r.estado == "WORKER_ERROR")
+        if fallidos:
+            # No se guarda: al relanzar con el mismo Excel este sub-lote se vuelve a procesar.
+            logger.warning(
+                "[%s] Sub-lote %s/%s con %s WORKER_ERROR: no se guarda avance, se reprocesara al relanzar",
+                grupo, indice, total, fallidos,
+            )
+        else:
+            checkpoint.guardar(indice, parcial)
+        results.extend(parcial)
+        logger.info(
+            "[%s] Sub-lote %s/%s completado en %.1f min | acumulado=%s/%s",
+            grupo, indice, total, (time.monotonic() - inicio) / 60, len(results), len(records),
+        )
+    return results
+
+
 def run_group_flow(grupo: str, solo_login: bool = False) -> None:
     settings = load_settings()
     run_loggers = RunLoggers(settings.logs_dir, scope_name="coordinador")
@@ -581,17 +648,10 @@ def run_group_flow(grupo: str, solo_login: bool = False) -> None:
             return
 
         records = _load_records(settings, excel_logger)
-        if settings.scheduled_multiworker and len(records) > 1:
-            results = _run_multiworker(grupo, settings, run_name, records)
-        else:
-            run_loggers.close()
-            results = _run_single_browser_batch(
-                grupo,
-                settings,
-                run_name,
-                records,
-                keep_browser_open=True,
-            )
+        coord_logger = run_loggers.get("orchestration_flow")
+        checkpoint = Checkpoint(settings.checkpoints_dir, grupo, records, settings.lote_tamano)
+        results = _run_por_sublotes(grupo, settings, run_name, records, checkpoint, coord_logger)
+        run_loggers.close()
 
         run_loggers = RunLoggers(settings.logs_dir, run_name=run_name, scope_name="coordinador")
         excel_logger = run_loggers.get("excel_flow")
@@ -609,6 +669,8 @@ def run_group_flow(grupo: str, solo_login: bool = False) -> None:
                 deleted_lot_dirs,
             )
         primary_output_path = write_search_results(output_dir, results, excel_logger)
+        # El Excel principal ya esta en lotes/: el avance parcial deja de hacer falta.
+        checkpoint.limpiar()
 
         try:
             dssp_results = _run_dssp_validation_pass(grupo, settings, run_name, results)

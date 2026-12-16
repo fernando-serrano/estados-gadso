@@ -133,6 +133,17 @@ def _cell_to_text_preserving_zeros(cell) -> str:
     return digits
 
 
+def normalizar_nro_documento_entrada(nro_documento: str) -> str:
+    """Un DNI numerico de menos de 8 digitos recupera los ceros que Excel le quito.
+
+    Sin esto SUCAMEC no encuentra el registro (queda SIN_VER). Los documentos de
+    9 digitos (CE) o con letras no se tocan. Mismo criterio que persistence_flow.mapper.
+    """
+    if nro_documento.isdigit() and len(nro_documento) < 8:
+        return nro_documento.zfill(8)
+    return nro_documento
+
+
 def load_input_records(input_excel: Path, logger: logging.Logger) -> list[InputRecord]:
     workbook = load_workbook(input_excel, read_only=False, data_only=True)
     try:
@@ -161,7 +172,7 @@ def load_input_records(input_excel: Path, logger: logging.Logger) -> list[InputR
 
         records: list[InputRecord] = []
         for row_number, row in enumerate(sheet.iter_rows(min_row=2), start=2):
-            nro_documento = _cell_to_text_preserving_zeros(row[document_index])
+            nro_documento = normalizar_nro_documento_entrada(_cell_to_text_preserving_zeros(row[document_index]))
             apellidos_nombres = _cell_to_text_preserving_zeros(row[name_index]) if name_index is not None else ""
             if not nro_documento and not apellidos_nombres:
                 continue

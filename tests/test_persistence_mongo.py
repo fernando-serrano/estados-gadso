@@ -137,7 +137,13 @@ def test_volumen_lote_real(repo):
         pytest.skip("sin lotes")
     df = pd.read_excel(files[-1], dtype=str).fillna("")
     nombres = {f.name for f in fields(SearchResult)}
-    res = [SearchResult(**{k: v for k, v in row.items() if k in nombres}) for row in df.to_dict("records")]
+    res, vistos = [], set()
+    for row in df.to_dict("records"):
+        r = SearchResult(**{k: v for k, v in row.items() if k in nombres})
+        if r.documento not in vistos:  # el Excel real puede traer DNIs repetidos
+            vistos.add(r.documento)
+            res.append(r)
+    res = res[:1500]  # prueba de volumen acotada (~1200 filas); los lotes reales ya llegan a 14k
     t = time.perf_counter()
     st = repo.guardar_resultados(res, "JV", "20260707_123038", T1)
     t1 = time.perf_counter() - t

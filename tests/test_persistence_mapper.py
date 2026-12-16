@@ -103,18 +103,22 @@ def test_mapea_lote_real_sin_perder_datos(path):
     df = pd.read_excel(path, dtype=str).fillna("")
     nombres = {f.name for f in fields(SearchResult)}
     ids = set()
+    docs = set()
     for row in df.to_dict("records"):
         r = SearchResult(**{k: v for k, v in row.items() if k in nombres})
         s = build_snapshot(r, "JV")
         assert s["estado"] in ESTADOS_ESPERADOS, s["estado_raw"]
-        assert s["_id"] not in ids
         ids.add(s["_id"])
+        docs.add(normalizar_documento(r.documento, r.tipo_documento))
         # Ninguna fecha con texto se pierde al convertir
         for campo, valor in row.items():
             if "fecha" in campo and valor:
                 assert parse_fecha(valor) is not None, (campo, valor)
         # Cursos/historial: el numero de bloques coincide con columnas llenas
         assert len(s["cursos"]) == sum(1 for i in "12" if any(row[c] for c in row if c.startswith("curso_") and c.endswith(i)))
+    # Un _id por documento distinto: el mapper no junta personas diferentes. Un DNI
+    # repetido en el Excel de entrada (dato real, p. ej. lote 15.12.26) si comparte _id.
+    assert len(ids) == len(docs)
 
 
 @pytest.mark.parametrize("emision,venc_sucamec,esperado,origen", [

@@ -78,6 +78,9 @@ class Settings:
     scheduled_multiworker: bool
     scheduled_workers: int
     worker_max_rows: int
+    lote_tamano: int = 1000
+    watchdog_seg: int = 300
+    checkpoints_dir: Path = BASE_DIR / "data" / "checkpoints"
 
 
 def load_settings() -> Settings:
@@ -121,6 +124,11 @@ def load_settings() -> Settings:
         scheduled_multiworker=bool_env("SCHEDULED_MULTIWORKER", default=False),
         scheduled_workers=max(1, int_env("SCHEDULED_WORKERS", 1)),
         worker_max_rows=max(0, int_env("CARNET_WORKER_MAX_ROWS", 0)),
+        # Tamano de cada sub-lote: el Excel se procesa por tramos y cada tramo terminado
+        # queda guardado en disco (data/checkpoints). 0 = todo de una vez (comportamiento antiguo).
+        lote_tamano=max(0, int_env("SUCAMEC_LOTE_TAMANO", 1000)),
+        # Segundos sin completar ningun registro antes de cerrar el navegador colgado. 0 = apagado.
+        watchdog_seg=max(0, int_env("SUCAMEC_WATCHDOG_SEG", 300)),
     )
 
 

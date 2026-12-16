@@ -82,6 +82,17 @@ Variables de entorno (`.env`):
 | `SUCAMEC_SERVER_ERROR_WAIT_MS` | `4000` | Espera antes de re-login y antes de reabrir navegador. |
 | `SUCAMEC_SERVER_ERROR_MAX_FAILED_SESSIONS` | `0` | Sesiones consecutivas sin avanzar antes de abortar. **0 = ilimitado**. |
 
+**Sub-lotes + avance en disco (`checkpoint.py`, `runner._run_por_sublotes`):** la entrada
+se procesa en tramos de `SUCAMEC_LOTE_TAMANO` (default 1000), uno tras otro, cada uno con
+sus workers. Cada tramo terminado se guarda en `data/checkpoints/<GRUPO>_<huella>/`; si el
+proceso muere, relanzar con el **mismo Excel** reanuda desde el primer tramo pendiente.
+Un tramo con `WORKER_ERROR` no se guarda (se reprocesa al relanzar). Al generar el Excel
+final la carpeta se borra. Al final hay **un solo** Excel, DSSP, guardado en Mongo y correo.
+
+**Watchdog (`watchdog.py`):** hilo por worker; si en `SUCAMEC_WATCHDOG_SEG` (default 300)
+no se completa ningun registro, mata el Chromium de ese worker → `TargetClosedError` →
+la recuperacion de nivel 2 reabre y reanuda. Cubre los cuelgues de `page.evaluate` (sin timeout).
+
 > ⚠️ **Workers vs. estabilidad:** con SUCAMEC inestable, muchos workers paralelos
 > (`SCHEDULED_WORKERS`) lo saturan y disparan las caídas/`TargetClosedError`. Para
 > máxima fiabilidad usar **1–2 workers** (un operador, una cola).
